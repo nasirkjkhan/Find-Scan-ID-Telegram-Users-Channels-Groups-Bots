@@ -15,16 +15,16 @@ bot = telebot.TeleBot(TOKEN)
 def get_main_keyboard():
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True, row_width=2)
     btn_myid = types.KeyboardButton("👤 My ID")
-    btn_share = types.KeyboardButton("📤 Share Contact")  # This will trigger contact picker
-    btn_scan_user = types.KeyboardButton("🔍 Scan User / Bot")
+    btn_scan_user = types.KeyboardButton("🔍 Scan User / Bot", request_contact=True)  # This triggers native contact picker
     btn_scan_channel = types.KeyboardButton("📢 Scan Channel")
     btn_scan_group = types.KeyboardButton("👥 Scan Group")
     btn_help = types.KeyboardButton("❓ Help")
-    markup.add(btn_myid, btn_share)
-    markup.add(btn_scan_user, btn_scan_channel, btn_scan_group, btn_help)
+    markup.add(btn_myid, btn_scan_user)
+    markup.add(btn_scan_channel, btn_scan_group)
+    markup.add(btn_help)
     return markup
 
-# User info from forward or own
+# User info formatter (used for both forwarded and contact-shared users)
 def get_user_info(user):
     if not user:
         return "Unknown"
@@ -56,10 +56,10 @@ def send_welcome(message):
         "🔍 *Scan My ID Bot*\n\n"
         "Get Telegram IDs easily:\n\n"
         "• 👤 *My ID* → Your own ID\n"
-        "• 📤 *Share Contact* → Choose a contact → Get their ID (users & bots)\n"
-        "• 🔍 *Scan User / Bot* → Forward a message from them (alternative)\n"
+        "• 🔍 *Scan User / Bot* → Tap button → Choose contact → Get ID\n"
         "• 📢 *Scan Channel* → Forward any channel post\n"
-        "• 👥 *Scan Group* → Forward a group message or use /id in the group\n\n"
+        "• 👥 *Scan Group* → Forward a group message or use /id in group\n"
+        "• Forward any message as alternative\n\n"
         "Use the buttons below!"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=get_main_keyboard())
@@ -76,41 +76,33 @@ def handle_id_command(message):
     else:
         bot.reply_to(message, get_user_info(message.from_user))
 
-# Highest priority: Handle shared contacts
+# Highest priority: Handle shared contacts (triggered by the 🔍 Scan User / Bot button)
 @bot.message_handler(content_types=['contact'])
 def handle_contact(message):
     contact = message.contact
     if contact.user_id:
         try:
-            # Fetch additional info (username, etc.)
-            chat = bot.get_chat(contact.user_id)
-            info = f"ID: {contact.user_id}\n"
-            name = chat.first_name or contact.first_name
-            if chat.last_name or contact.last_name:
-                name += f" {chat.last_name or contact.last_name}"
-            info += f"Name: {name.strip()}"
-            if chat.username:
-                info += f"\nUsername: @{chat.username}"
-            info += f"\nPhone: {contact.phone_number} (from your contacts)"
-            # Note: Can't reliably detect bot here, but most bots have username ending in 'bot'
-            if chat.username and chat.username.lower().endswith('bot'):
-                info += "\nType: Bot (likely)"
-        except:
-            info = (f"ID: {contact.user_id}\n"
-                    f"Name: {contact.first_name} {contact.last_name or ''}\n"
-                    f"Phone: {contact.phone_number}")
+            user = bot.get_chat(contact.user_id)  # Full user object (includes is_bot, username, etc.)
+            info = get_user_info(user)
+        except Exception as e:
+            print(f"Error fetching user: {e}")
+            name = contact.first_name
+            if contact.last_name:
+                name += f" {contact.last_name}"
+            info = f"ID: {contact.user_id}\nName: {name.strip()}"
         bot.reply_to(message, info)
     else:
-        bot.reply_to(message, (f"Name: {contact.first_name} {contact.last_name or ''}\n"
-                              f"Phone: {contact.phone_number}\n\n"
-                              "⚠️ This contact is not linked to a Telegram account."))
+        name = contact.first_name
+        if contact.last_name:
+            name += f" {contact.last_name}"
+        bot.reply_to(message, f"Name: {name.strip()}\n\n⚠️ This contact has no Telegram account linked.")
 
 # Handle text buttons and forwarded messages
 @bot.message_handler(func=lambda message: True)
 def handle_messages(message):
     text = message.text.strip() if message.text else ""
 
-    # Forwarded content (channels, users, hidden)
+    # Forwarded content (priority)
     if message.forward_from_chat or message.forward_from or message.forward_sender_name:
         response = ""
         if message.forward_from_chat:
@@ -125,19 +117,14 @@ def handle_messages(message):
             bot.reply_to(message, response)
             return
 
-    # Button presses
+    # Button presses (text only)
     if text == "👤 My ID":
         bot.reply_to(message, get_user_info(message.from_user))
         return
 
-    if text == "📤 Share Contact":
-        # This button has no request_contact in code (handled natively by Telegram when clicked)
-        # Just inform the user
-        bot.reply_to(message, "Tap the button again → choose a contact from your phonebook to get their Telegram ID.")
-        return
-
     if text == "🔍 Scan User / Bot":
-        bot.reply_to(message, "Forward any message from a user or bot to get their ID.\n\nAlternatively, use 📤 Share Contact button above.")
+        # This handles if user types the text manually (button normally sends contact)
+        bot.reply_to(message, "Tap the 🔍 Scan User / Bot button above → it will open your contacts.\nChoose any contact to get their Telegram ID.")
         return
 
     if text == "📢 Scan Channel":
@@ -146,14 +133,14 @@ def handle_messages(message):
 
     if text == "👥 Scan Group":
         bot.reply_to(message, "• Forward a message from a group/supergroup\n"
-                            "• Or add me to the group and send /id there")
+                      "• Or add me to the group and send /id there")
         return
 
     if text == "❓ Help":
         send_welcome(message)
         return
 
-    # Fallback: private chat own ID
+    # Fallback: own ID in private chat
     if message.chat.type == 'private':
         bot.reply_to(message, "Your info:\n" + get_user_info(message.from_user))
 
